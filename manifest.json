@@ -1,6 +1,6 @@
 {
-  "name": "Radius Explorer",
-  "short_name": "Radius",
+  "name": "IsoGo",
+  "short_name": "IsoGo",
   "description": "Find what is within walking, cycling, or driving distance.",
   "start_url": "./index.html",
   "display": "standalone",
