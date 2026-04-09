@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="theme-color" content="#5a3fc0">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="manifest" href="manifest.json">
+    
+    <title>Radius Explorer</title>
+    
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    
+    <style>
+        /* Mobile-First Reset */
+        * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+        body, html { margin: 0; padding: 0; height: 100%; width: 100%; overflow: hidden; background: #eee; }
+        
+        #map { height: 100vh; width: 100vw; z-index: 1; }
+        
+        /* The Bottom Sheet UI */
+        .bottom-sheet {
+            position: absolute;
+            bottom: 0; left: 0; right: 0;
+            background: white;
+            border-radius: 24px 24px 0 0;
+            padding: 24px 20px 32px 20px; /* Extra padding at bottom for phone swipe bars */
+            box-shadow: 0 -4px 20px rgba(0,0,0,0.15);
+            z-index: 1000;
+            display: flex; flex-direction: column; gap: 16px;
+            transition: transform 0.3s ease;
+        }
+
+        /* A little drag handle for aesthetics */
+        .drag-handle {
+            width: 40px; height: 5px; background: #ddd;
+            border-radius: 3px; margin: -10px auto 10px auto;
+        }
+
+        /* Controls Layout */
+        .input-group { display: flex; gap: 10px; width: 100%; }
+        
+        input[type="text"], input[type="number"], select {
+            padding: 14px; border: 1px solid #e0e0e0;
+            border-radius: 12px; font-size: 16px; background: #f8f9fa;
+            outline: none; transition: border 0.2s;
+        }
+        input[type="text"]:focus, input[type="number"]:focus, select:focus {
+            border-color: #5a3fc0;
+        }
+        
+        #addressInput { flex-grow: 1; }
+        #minutesInput { width: 80px; text-align: center; }
+        .full-width { width: 100%; }
+
+        button {
+            padding: 16px; background: #5a3fc0; color: white; 
+            border: none; border-radius: 12px; cursor: pointer;
+            font-size: 16px; font-weight: 600; width: 100%;
+            box-shadow: 0 4px 12px rgba(90, 63, 192, 0.3);
+            transition: background 0.2s, transform 0.1s;
+        }
+        button:active { transform: scale(0.98); background: #452b99; }
+
+        /* Floating Locate Me Button */
+        .fab-locate {
+            position: absolute; bottom: calc(100% + 20px); right: 20px;
+            width: 50px; height: 50px; background: white;
+            border-radius: 25px; display: flex; align-items: center; justify-content: center;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.15); cursor: pointer; z-index: 1000;
+            font-size: 24px; border: none; outline: none;
+        }
+
+        .loading-overlay {
+            position: absolute; top: 40px; left: 50%; transform: translateX(-50%);
+            background: rgba(0,0,0,0.8); color: white; font-weight: 500;
+            padding: 12px 24px; border-radius: 30px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.2); z-index: 1000; display: none;
+        }
+    </style>
+</head>
+<body>
+
+<div id="loading" class="loading-overlay">Calculating...</div>
+<div id="map"></div>
+
+<div class="bottom-sheet">
+    <div class="drag-handle"></div>
+    
+    <button class="fab-locate" onclick="locateUser()" title="Find My Location">📍</button>
+
+    <div class="input-group">
+        <input type="text" id="addressInput" placeholder="Enter address or tap map..." onkeypress="handleEnter(event)">
+    </div>
+
+    <div class="input-group">
+        <input type="number" id="minutesInput" value="30" min="1" max="60">
+        <select id="modeSelect" class="full-width" onchange="toggleTrafficMenu()">
+            <option value="foot-walking">🚶‍♂️ Walking</option>
+            <option value="cycling-regular">🚴‍♀️ Cycling</option>
+            <option value="driving-car">🚗 Driving</option>
+        </select>
+    </div>
+
+    <select id="trafficSelect" class="full-width" style="display: none;">
+        <option value="1.0">Clear Traffic</option>
+        <option value="0.75" selected>Moderate Traffic</option>
+        <option value="0.5">Heavy Rush Hour</option>
+    </select>
+
+    <button onclick="geocodeAddress()">Calculate Radius</button>
+</div>
+
+<script>
+    // --- PWA SERVICE WORKER REGISTRATION ---
+    if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+            navigator.serviceWorker.register('./sw.js').catch(err => {
+                console.log('Service Worker registration failed: ', err);
+            });
+        });
+    }
+
+    // --- APP LOGIC ---
+    const ORS_API_KEY = 'eyJvcmciOiI1YjNjZTM1OTc4NTExMTAwMDFjZjYyNDgiLCJpZCI6Ijk1NzBiZGQ3ODI0MzQxYzI5MTQ4YzY2Zjg4NmFjMjg5IiwiaCI6Im11cm11cjY0In0='; // <--- PASTE YOUR KEY HERE
+    
+    const loadingText = document.getElementById('loading');
+    const map = L.map('map', { zoomControl: false }).setView([51.6135, -0.2755], 13);
+    
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19, attribution: '&copy; OpenStreetMap'
+    }).addTo(map);
+
+    let currentMarker = null;
+    let currentIsochrone = null;
+
+    function toggleTrafficMenu() {
+        const mode = document.getElementById('modeSelect').value;
+        document.getElementById('trafficSelect').style.display = (mode === 'driving-car') ? 'block' : 'none';
+    }
+
+    map.on('click', function(e) {
+        updateMapCenter(e.latlng.lat, e.latlng.lng);
+    });
+
+    // Native GPS Feature
+    function locateUser() {
+        loadingText.innerText = 'Finding GPS...';
+        loadingText.style.display = 'block';
+        
+        map.locate({setView: true, maxZoom: 15});
+        
+        map.once('locationfound', function(e) {
+            updateMapCenter(e.latlng.lat, e.latlng.lng);
+        });
+
+        map.once('locationerror', function(e) {
+            loadingText.innerText = 'GPS Denied or Unavailable.';
+            setTimeout(() => { loadingText.style.display = 'none'; }, 3000);
+        });
+    }
+
+    async function geocodeAddress() {
+        const address = document.getElementById('addressInput').value;
+        if (!address) return;
+
+        loadingText.innerText = 'Searching...';
+        loadingText.style.display = 'block';
+
+        try {
+            const response = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(address)}`);
+            const data = await response.json();
+
+            if (data && data.length > 0) {
+                const lat = parseFloat(data[0].lat);
+                const lng = parseFloat(data[0].lon);
+                map.setView([lat, lng], 14); 
+                updateMapCenter(lat, lng);
+            } else {
+                alert("Location not found.");
+                loadingText.style.display = 'none';
+            }
+        } catch (error) {
+            alert("Search failed. Check connection.");
+            loadingText.style.display = 'none';
+        }
+    }
+
+    function handleEnter(event) { if (event.key === 'Enter') geocodeAddress(); }
+
+    function updateMapCenter(lat, lng) {
+        loadingText.innerText = 'Calculating...';
+        loadingText.style.display = 'block';
+
+        if (currentMarker) map.removeLayer(currentMarker);
+        currentMarker = L.marker([lat, lng]).addTo(map);
+
+        if (ORS_API_KEY === 'YOUR_ORS_API_KEY') {
+            alert("Missing ORS API Key!");
+            loadingText.style.display = 'none';
+            return;
+        }
+        getIsochrone(lng, lat);
+    }
+
+    async function getIsochrone(lng, lat) {
+        const profile = document.getElementById('modeSelect').value;
+        let minutes = parseInt(document.getElementById('minutesInput').value) || 30;
+        
+        if (minutes > 60) { alert("Time must be under 60 minutes."); loadingText.style.display = 'none'; return; }
+
+        let calcMins = minutes;
+        if (profile === 'foot-walking') calcMins = minutes * 0.80; 
+        else if (profile === 'cycling-regular') calcMins = minutes * 0.90; 
+        else if (profile === 'driving-car') calcMins = minutes * parseFloat(document.getElementById('trafficSelect').value);
+
+        const url = `https://api.openrouteservice.org/v2/isochrones/${profile}`;
+        const body = { locations: [[lng, lat]], range: [calcMins * 60], range_type: "time" };
+
+        try {
+            const response = await fetch(url, {
+                method: 'POST',
+                headers: { 'Authorization': ORS_API_KEY, 'Content-Type': 'application/json' },
+                body: JSON.stringify(body)
+            });
+
+            if (!response.ok) throw new Error(`HTTP error!`);
+            const data = await response.json();
+
+            if (currentIsochrone) map.removeLayer(currentIsochrone);
+
+            currentIsochrone = L.geoJSON(data, {
+                style: function () {
+                    let color = profile === 'cycling-regular' ? '#0084ff' : profile === 'driving-car' ? '#ff3b30' : '#5a3fc0';
+                    return { color: color, weight: 2, fillColor: color, fillOpacity: 0.25 };
+                }
+            }).addTo(map);
+            loadingText.style.display = 'none';
+
+        } catch (error) {
+            loadingText.innerText = 'Error calculating route.';
+            setTimeout(() => { loadingText.style.display = 'none'; }, 4000);
+        }
+    }
+</script>
+</body>
+</html>

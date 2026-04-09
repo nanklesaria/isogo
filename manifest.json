@@ -1,0 +1,16 @@
+{
+  "name": "Radius Explorer",
+  "short_name": "Radius",
+  "description": "Find what is within walking, cycling, or driving distance.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#5a3fc0",
+  "icons": [
+    {
+      "src": "https://cdn-icons-png.flaticon.com/512/3603/3603850.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
